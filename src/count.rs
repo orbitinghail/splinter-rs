@@ -1,4 +1,13 @@
-use bitvec::{boxed::BitBox, order::BitOrder, slice::BitSlice, store::BitStore};
+use std::any::Any;
+
+use bitvec::{
+    domain::Domain,
+    index::BitIdx,
+    mem::{BitRegister, bits_of},
+    order::{BitOrder, Lsb0},
+    slice::BitSlice,
+    store::BitStore,
+};
 use num::{PrimInt, traits::ConstOne};
 
 /// Counts the number of unique values present in `iter`. Requires that the
@@ -52,24 +61,133 @@ where
     count
 }
 
+#[inline(always)]
+fn order_is_lsb0<R: BitRegister, O: BitOrder>() -> bool {
+    let bits = bits_of::<R>() as u8;
+    (0..bits).all(|index| {
+        BitIdx::<R>::new(index).is_ok_and(|bit_idx| O::at::<R>(bit_idx).into_inner() == index)
+    })
+}
+
+#[inline(always)]
+fn order_is_msb0<R: BitRegister, O: BitOrder>() -> bool {
+    let bits = bits_of::<R>() as u8;
+    let max_index = bits - 1;
+    (0..bits).all(|index| {
+        BitIdx::<R>::new(index)
+            .is_ok_and(|bit_idx| O::at::<R>(bit_idx).into_inner() == max_index - index)
+    })
+}
+
+#[inline(always)]
+fn register_count_ones<R: BitRegister + BitStore>(value: R) -> usize {
+    let any: &dyn Any = &value;
+    if let Some(&v) = any.downcast_ref::<u64>() {
+        v.count_ones() as usize
+    } else if let Some(&v) = any.downcast_ref::<usize>() {
+        v.count_ones() as usize
+    } else if let Some(&v) = any.downcast_ref::<u32>() {
+        v.count_ones() as usize
+    } else if let Some(&v) = any.downcast_ref::<u16>() {
+        v.count_ones() as usize
+    } else if let Some(&v) = any.downcast_ref::<u8>() {
+        v.count_ones() as usize
+    } else {
+        BitSlice::<R, Lsb0>::from_element(&value).count_ones()
+    }
+}
+
+#[inline]
+fn count_slice_runs_scalar<T: BitStore, O: BitOrder>(
+    bits: &BitSlice<T, O>,
+    prev: &mut bool,
+) -> usize {
+    let mut runs = 0;
+    let mut last = *prev;
+    for bit in bits.iter().by_vals() {
+        runs += usize::from(bit && !last);
+        last = bit;
+    }
+    *prev = last;
+    runs
+}
+
 /// Counts the number of runs present in `bitmap`.
 pub fn count_bitmap_runs<T, O>(bitmap: &BitSlice<T, O>) -> usize
 where
     T: BitStore,
     O: BitOrder,
 {
-    // this implements ((bitmap<<1) & !bitmap) + bitmap[0]
-    let shifted = &bitmap[1..];
-    let transitions = !BitBox::from_bitslice(bitmap) & shifted;
-    transitions.count_ones() + (bitmap[0] as usize)
+    if bitmap.is_empty() {
+        return 0;
+    }
+
+    let is_lsb0 = order_is_lsb0::<T::Mem, O>();
+    let is_msb0 = !is_lsb0 && order_is_msb0::<T::Mem, O>();
+
+    if let (true, Domain::Region { head, body, tail }) = (is_lsb0 || is_msb0, bitmap.domain()) {
+        let word_bits = bits_of::<T::Mem>();
+        let head_len = head.map_or(0, |part| word_bits - usize::from(part.head().into_inner()));
+        let body_bits = body.len() * word_bits;
+
+        let mut prev = false;
+        let mut runs = count_slice_runs_scalar(&bitmap[..head_len], &mut prev);
+
+        let shift = word_bits - 1;
+        let one = Lsb0::select::<T::Mem>(BitIdx::MIN).into_inner();
+        let zero = T::Mem::ZERO;
+
+        if is_lsb0 {
+            let mut prev_word = if prev { one << shift } else { zero };
+            for elem in body {
+                let word = elem.load_value();
+                let prev_bits: T::Mem = (word << 1usize) | (prev_word >> shift);
+                let starts: T::Mem = word & !prev_bits;
+                runs += register_count_ones(starts);
+                prev_word = word;
+            }
+            prev = (prev_word >> shift) != zero;
+        } else {
+            let mut prev_word = if prev { one } else { zero };
+            for elem in body {
+                let word = elem.load_value();
+                let prev_bits: T::Mem = (word >> 1usize) | ((prev_word & one) << shift);
+                let starts: T::Mem = word & !prev_bits;
+                runs += register_count_ones(starts);
+                prev_word = word;
+            }
+            prev = (prev_word & one) != zero;
+        }
+
+        if tail.is_some() {
+            runs += count_slice_runs_scalar(&bitmap[head_len + body_bits..], &mut prev);
+        }
+        return runs;
+    }
+
+    let mut prev = false;
+    count_slice_runs_scalar(bitmap, &mut prev)
 }
 
 #[cfg(test)]
 mod tests {
-    use bitvec::{order::Msb0, view::BitView};
+    use bitvec::{
+        boxed::BitBox,
+        order::{Lsb0, Msb0},
+        view::BitView,
+    };
     use itertools::enumerate;
 
     use super::*;
+
+    fn reference_count_bitmap_runs<T: BitStore, O: BitOrder>(bitmap: &BitSlice<T, O>) -> usize {
+        if bitmap.is_empty() {
+            return 0;
+        }
+        let shifted = &bitmap[1..];
+        let transitions = !BitBox::from_bitslice(bitmap) & shifted;
+        transitions.count_ones() + usize::from(bitmap[0])
+    }
 
     #[test]
     fn test_count_unique_sorted() {
@@ -146,6 +264,37 @@ mod tests {
                 expected,
                 "case {i} failed: {bitmap:b}"
             );
+        }
+    }
+
+    #[test]
+    fn test_count_bitmap_runs_subslice_parity() {
+        let words: [u64; 4] = [
+            0x8000_0000_0000_0001,
+            0xFFFF_FFFF_8000_0003,
+            0xAAAA_5555_0F0F_F0F0,
+            0x0000_0000_0000_0000,
+        ];
+        let lsb = words.view_bits::<Lsb0>();
+        let msb = words.view_bits::<Msb0>();
+        assert_eq!(count_bitmap_runs(&lsb[0..0]), 0);
+        assert_eq!(count_bitmap_runs(&msb[0..0]), 0);
+
+        for start in [0, 1, 7, 63, 64, 65, 127, 128, 191] {
+            for end in [start, start + 1, start + 5, 64, 128, 130, 192, 255, 256] {
+                if end <= lsb.len() && start <= end {
+                    assert_eq!(
+                        count_bitmap_runs(&lsb[start..end]),
+                        reference_count_bitmap_runs(&lsb[start..end]),
+                        "Lsb0 mismatch for {start}..{end}"
+                    );
+                    assert_eq!(
+                        count_bitmap_runs(&msb[start..end]),
+                        reference_count_bitmap_runs(&msb[start..end]),
+                        "Msb0 mismatch for {start}..{end}"
+                    );
+                }
+            }
         }
     }
 }
