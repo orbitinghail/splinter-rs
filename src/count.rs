@@ -1,4 +1,3 @@
-use bitvec::{boxed::BitBox, order::BitOrder, slice::BitSlice, store::BitStore};
 use num::{PrimInt, traits::ConstOne};
 
 /// Counts the number of unique values present in `iter`. Requires that the
@@ -52,22 +51,24 @@ where
     count
 }
 
-/// Counts the number of runs present in `bitmap`.
-pub fn count_bitmap_runs<T, O>(bitmap: &BitSlice<T, O>) -> usize
-where
-    T: BitStore,
-    O: BitOrder,
-{
-    // this implements ((bitmap<<1) & !bitmap) + bitmap[0]
-    let shifted = &bitmap[1..];
-    let transitions = !BitBox::from_bitslice(bitmap) & shifted;
-    transitions.count_ones() + (bitmap[0] as usize)
+/// Counts the number of runs of consecutive set bits in `words`, where the least
+/// significant bit of `words[0]` is the first bit.
+pub fn count_bitmap_runs(words: &[u64]) -> usize {
+    let mut runs = 0;
+    let mut last_bit = 0;
+    for &word in words {
+        // a run starts at every set bit whose preceding bit is unset
+        let preceding_bits = (word << 1) | last_bit;
+        runs += (word & !preceding_bits).count_ones() as usize;
+        last_bit = word >> 63;
+    }
+    runs
 }
 
 #[cfg(test)]
 mod tests {
-    use bitvec::{order::Msb0, view::BitView};
-    use itertools::enumerate;
+    use bitvec::{order::Lsb0, slice::BitSlice};
+    use proptest::{collection::vec, prelude::*};
 
     use super::*;
 
@@ -111,41 +112,34 @@ mod tests {
 
     #[test]
     fn test_count_bitmap_runs() {
-        let cases = [
-            (vec![0b00000000_00000000], 0),
-            (vec![0b00000000_00000001], 1),
-            (vec![0b00000000_00000010], 1),
-            (vec![0b00000000_00000011], 1),
-            (vec![0b10000000_00000000], 1),
-            (vec![0b10000000_00000000], 1),
-            (vec![0b01000000_00000000], 1),
-            (vec![0b00000001_00000001], 2),
-            (vec![0b10000000_10000000], 2),
-            (vec![0b10000001_10000000], 2),
-            (vec![0b00000001_10000000], 1),
-            (vec![0b00000001_10000001], 2),
-            (vec![0b11111111_11111111], 1),
-            (vec![0b11110000_11111111], 2),
-            (vec![0b11110111_11111111], 2),
-            (vec![0b10101010_10101010], 8),
-            (vec![0b01010101_01010101], 8),
-            (vec![0b11011011_01101101], 6),
-            (vec![0b11101110_11101110], 4),
-            ([0b10101010_10101010].repeat(128), 128 * 8),
-            ([0b01010101_01010101].repeat(128), 128 * 8),
-            ([0b10000000_00000001].repeat(128), 128 + 1),
-            ([0b10000000_10000001].repeat(128), 128 + 1 + 128),
-            ([0b11111111_11111111].repeat(128), 1),
-            ([0b00000000_00000000].repeat(128), 0),
+        let cases: &[(&[u64], usize)] = &[
+            (&[], 0),
+            (&[0], 0),
+            (&[1], 1),
+            (&[1 << 63], 1),
+            (&[0b1101_1011], 3),
+            (&[u64::MAX], 1),
+            (&[0xAAAA_AAAA_AAAA_AAAA], 32),
+            (&[0x5555_5555_5555_5555], 32),
+            // runs touching a word boundary
+            (&[1 << 63, 1], 1),
+            (&[1 << 63, 0b10], 2),
+            (&[1 << 62, 1], 2),
+            (&[1 << 63, 0, 1], 2),
+            (&[u64::MAX, u64::MAX, u64::MAX], 1),
         ];
-        for (i, (bits, expected)) in enumerate(cases) {
-            let bitmap: &BitSlice<u16, Msb0> = bits.view_bits::<Msb0>();
-            println!("testing case {i}: {bitmap:b}");
-            assert_eq!(
-                count_bitmap_runs(bitmap),
-                expected,
-                "case {i} failed: {bitmap:b}"
-            );
+        for (words, expected) in cases {
+            assert_eq!(count_bitmap_runs(words), *expected, "words: {words:x?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn test_count_bitmap_runs_proptest(
+            words in vec(prop_oneof![Just(0), Just(u64::MAX), any::<u64>()], 0..16)
+        ) {
+            let set_bits = BitSlice::<u64, Lsb0>::from_slice(&words).iter_ones();
+            prop_assert_eq!(count_bitmap_runs(&words), count_runs_sorted(set_bits));
         }
     }
 }

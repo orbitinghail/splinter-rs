@@ -35,7 +35,7 @@ fn benchmark_count_runs(c: &mut Criterion) {
     for size in [256, 4096, 65536, 262144] {
         let bitmap = create_bitmap(&mut rng, size);
         group.bench_function(BenchmarkId::new("count_bitmap_runs", size), |b| {
-            b.iter(|| black_box(count_bitmap_runs(&bitmap)))
+            b.iter(|| black_box(count_bitmap_runs(bitmap.as_raw_slice())))
         });
 
         let seq = run_sequence(&mut rng, size, 7).collect_vec();
