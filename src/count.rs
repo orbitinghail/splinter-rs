@@ -79,6 +79,8 @@ fn order_is_msb0<R: BitRegister, O: BitOrder>() -> bool {
     })
 }
 
+// `BitRegister` exposes `funty::Integral::count_ones` as a supertrait, but `funty` is not a
+// direct dependency. Monomorphization constant-folds these checks into direct `count_ones()`.
 #[inline(always)]
 fn register_count_ones<R: BitRegister + BitStore>(value: R) -> usize {
     let any: &dyn Any = &value;
@@ -127,7 +129,9 @@ where
 
     if let (true, Domain::Region { head, body, tail }) = (is_lsb0 || is_msb0, bitmap.domain()) {
         let word_bits = bits_of::<T::Mem>();
-        let head_len = head.map_or(0, |part| word_bits - usize::from(part.head().into_inner()));
+        let head_len = head.map_or(0, |part| {
+            usize::from(part.tail().into_inner()) - usize::from(part.head().into_inner())
+        });
         let body_bits = body.len() * word_bits;
 
         let mut prev = false;
@@ -296,5 +300,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_count_bitmap_runs_word_widths_and_orders() {
+        let bytes: [u8; 8] = [0x81, 0xFF, 0x00, 0xAA, 0x55, 0x0F, 0xF0, 0x01];
+        let u16s: [u16; 4] = [0x8001, 0xFFFF, 0xAA55, 0x0FF0];
+        let u32s: [u32; 4] = [0x8000_0001, 0xFFFF_8003, 0xAAAA_5555, 0x0000_0001];
+        let usizes: [usize; 3] = [usize::MAX, 0, usize::MAX ^ (usize::MAX >> 1) | 1];
+
+        fn check_all_subslices<T: BitStore, O: BitOrder>(bits: &BitSlice<T, O>) {
+            let len = bits.len();
+            let step = (len / 7).max(1);
+            for start in (0..=len).step_by(step) {
+                for end in (start..=len).step_by(step) {
+                    assert_eq!(
+                        count_bitmap_runs(&bits[start..end]),
+                        reference_count_bitmap_runs(&bits[start..end]),
+                        "mismatch for {start}..{end} (len {len})"
+                    );
+                }
+            }
+        }
+
+        check_all_subslices(bytes.view_bits::<Lsb0>());
+        check_all_subslices(bytes.view_bits::<Msb0>());
+        check_all_subslices(bytes.view_bits::<bitvec::order::LocalBits>());
+        check_all_subslices(u16s.view_bits::<Lsb0>());
+        check_all_subslices(u16s.view_bits::<Msb0>());
+        check_all_subslices(u32s.view_bits::<Lsb0>());
+        check_all_subslices(u32s.view_bits::<Msb0>());
+        check_all_subslices(usizes.view_bits::<Lsb0>());
+        check_all_subslices(usizes.view_bits::<Msb0>());
     }
 }
