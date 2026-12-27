@@ -6,7 +6,7 @@ authors = ["orbitinghail <hello@orbitinghail.dev>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/orbitinghail/splinter-rs"
 homepage = "https://github.com/orbitinghail/splinter-rs"
-rust-version = "1.87"
+rust-version = "1.91"
 
 keywords = ["bitmap", "compression", "zero-copy"]
 categories = ["data-structures", "encoding"]
@@ -20,11 +20,11 @@ map-unwrap-or = "warn"
 
 [dependencies]
 assert_matches = "1.5.0"
-bitvec = "1.0.1"
+bitvec = "1.1.1"
 bytes = "1.10"
 crc64fast-nvme = "1.2.0"
 either = "1.15"
-itertools = "0.14"
+itertools = "0.16"
 num = "0.4"
 proptest = { version="1.7.0", optional=true}
 rand = { version = "0.10", optional = true }
@@ -38,9 +38,9 @@ zerocopy = { version = "0.8", features = ["derive"] }
 splinter-rs = { path = ".", features = ["testutil"] }
 
 criterion = "=0.8.2"
-hegeltest = "=0.1.15"
+hegeltest = "=0.54.10"
 lz4 = "=1.28.1"
-roaring = "=0.11.4"
+roaring = "=0.12.0"
 
 [profile.release]
 opt-level = 3

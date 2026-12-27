@@ -2,11 +2,14 @@ use std::{
     fmt::Debug,
     iter::{self, FusedIterator},
     mem::size_of,
-    ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds, RangeInclusive, SubAssign},
+    ops::{
+        BitAndAssign, BitOrAssign, BitXorAssign, ControlFlow, RangeBounds, RangeInclusive,
+        SubAssign,
+    },
 };
 
 use bytes::BufMut;
-use itertools::{FoldWhile, Itertools};
+use itertools::Itertools;
 use num::{
     PrimInt,
     cast::AsPrimitive,
@@ -103,19 +106,17 @@ where
 {
     let mut found = false;
 
-    let pos = iter
-        .into_iter()
-        .fold_while(0, |acc, run| {
+    let (ControlFlow::Continue(pos) | ControlFlow::Break(pos)) =
+        iter.into_iter().try_fold(0, |acc, run| {
             if value < run.first() {
-                FoldWhile::Done(acc)
+                ControlFlow::Break(acc)
             } else if value <= run.last() {
                 found = true;
-                FoldWhile::Done(acc + run.position(value))
+                ControlFlow::Break(acc + run.position(value))
             } else {
-                FoldWhile::Continue(acc + run.len())
+                ControlFlow::Continue(acc + run.len())
             }
-        })
-        .into_inner();
+        });
 
     found.then_some(pos)
 }
@@ -125,17 +126,18 @@ where
     T: PrimInt + AsPrimitive<usize> + TruncateFrom<usize> + ConstOne,
     I: IntoIterator<Item = RangeInclusive<T>>,
 {
-    iter.into_iter()
-        .fold_while(0, |acc, run| {
+    let (ControlFlow::Continue(rank) | ControlFlow::Break(rank)) =
+        iter.into_iter().try_fold(0, |acc, run| {
             if value < run.first() {
-                FoldWhile::Done(acc)
+                ControlFlow::Break(acc)
             } else if value <= run.last() {
-                FoldWhile::Done(acc + run.rank(value))
+                ControlFlow::Break(acc + run.rank(value))
             } else {
-                FoldWhile::Continue(acc + run.len())
+                ControlFlow::Continue(acc + run.len())
             }
-        })
-        .into_inner()
+        });
+
+    rank
 }
 
 pub(crate) fn run_select<T, I>(iter: I, mut n: usize) -> Option<T>
