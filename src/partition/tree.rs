@@ -2,11 +2,11 @@ use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt::{self, Debug},
     marker::PhantomData,
-    ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds, SubAssign},
+    ops::{BitAndAssign, BitOrAssign, BitXorAssign, ControlFlow, RangeBounds, SubAssign},
 };
 
 use bytes::BufMut;
-use itertools::{EitherOrBoth, FoldWhile, Itertools};
+use itertools::{EitherOrBoth, Itertools};
 use range_set_blaze::CheckSortedDisjoint;
 
 use crate::{
@@ -140,18 +140,20 @@ impl<L: Level> PartitionRead<L> for TreePartition<L> {
 
     fn rank(&self, value: L::Value) -> usize {
         let (segment, value) = value.split();
-        self.children
+        let (ControlFlow::Continue(rank) | ControlFlow::Break(rank)) = self
+            .children
             .iter()
-            .fold_while(0, |acc, (&child_segment, child)| {
+            .try_fold(0, |acc, (&child_segment, child)| {
                 if child_segment < segment {
-                    FoldWhile::Continue(acc + child.cardinality())
+                    ControlFlow::Continue(acc + child.cardinality())
                 } else if child_segment == segment {
-                    FoldWhile::Done(acc + child.rank(value))
+                    ControlFlow::Break(acc + child.rank(value))
                 } else {
-                    FoldWhile::Done(acc)
+                    ControlFlow::Break(acc)
                 }
-            })
-            .into_inner()
+            });
+
+        rank
     }
 
     fn select(&self, mut n: usize) -> Option<L::Value> {
