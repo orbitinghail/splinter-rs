@@ -1232,9 +1232,9 @@ dependencies = [
 
 [[package]]
 name = "u24"
-version = "0.6.1"
+version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3620d57106792483ffde8a3cf30b37f76b9ff7fe1a1833551c4872ffc3cfbfb0"
+checksum = "704965f92c9a60e84c9f509a688b125426550141ea7aac13fc9c19e65cff181a"
 dependencies = [
  "num",
  "range-set-blaze",
