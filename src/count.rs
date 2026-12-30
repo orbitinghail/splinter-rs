@@ -67,8 +67,14 @@ pub fn count_bitmap_runs(words: &[u64]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use bitvec::{order::Lsb0, slice::BitSlice};
-    use proptest::{collection::vec, prelude::*};
+    use bitvec::{
+        order::{Lsb0, Msb0},
+        slice::BitSlice,
+        vec::BitVec,
+        view::BitView,
+    };
+    use hegel::generators;
+    use itertools::enumerate;
 
     use super::*;
 
@@ -112,6 +118,48 @@ mod tests {
 
     #[test]
     fn test_count_bitmap_runs() {
+        let cases = [
+            (vec![0b00000000_00000000], 0),
+            (vec![0b00000000_00000001], 1),
+            (vec![0b00000000_00000010], 1),
+            (vec![0b00000000_00000011], 1),
+            (vec![0b10000000_00000000], 1),
+            (vec![0b10000000_00000000], 1),
+            (vec![0b01000000_00000000], 1),
+            (vec![0b00000001_00000001], 2),
+            (vec![0b10000000_10000000], 2),
+            (vec![0b10000001_10000000], 2),
+            (vec![0b00000001_10000000], 1),
+            (vec![0b00000001_10000001], 2),
+            (vec![0b11111111_11111111], 1),
+            (vec![0b11110000_11111111], 2),
+            (vec![0b11110111_11111111], 2),
+            (vec![0b10101010_10101010], 8),
+            (vec![0b01010101_01010101], 8),
+            (vec![0b11011011_01101101], 6),
+            (vec![0b11101110_11101110], 4),
+            ([0b10101010_10101010].repeat(128), 128 * 8),
+            ([0b01010101_01010101].repeat(128), 128 * 8),
+            ([0b10000000_00000001].repeat(128), 128 + 1),
+            ([0b10000000_10000001].repeat(128), 128 + 1 + 128),
+            ([0b11111111_11111111].repeat(128), 1),
+            ([0b00000000_00000000].repeat(128), 0),
+        ];
+        for (i, (bits, expected)) in enumerate(cases) {
+            let bitmap: &BitSlice<u16, Msb0> = bits.view_bits::<Msb0>();
+            println!("testing case {i}: {bitmap:b}");
+            let mut words: BitVec<u64, Lsb0> = bitmap.iter().by_vals().collect();
+            words.set_uninitialized(false);
+            assert_eq!(
+                count_bitmap_runs(words.as_raw_slice()),
+                expected,
+                "case {i} failed: {bitmap:b}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_count_bitmap_runs_word_boundaries() {
         let cases: &[(&[u64], usize)] = &[
             (&[], 0),
             (&[0], 0),
@@ -133,13 +181,15 @@ mod tests {
         }
     }
 
-    proptest! {
-        #[test]
-        fn test_count_bitmap_runs_proptest(
-            words in vec(prop_oneof![Just(0), Just(u64::MAX), any::<u64>()], 0..16)
-        ) {
-            let set_bits = BitSlice::<u64, Lsb0>::from_slice(&words).iter_ones();
-            prop_assert_eq!(count_bitmap_runs(&words), count_runs_sorted(set_bits));
-        }
+    #[hegel::test]
+    fn test_count_bitmap_runs_matches_sorted(tc: hegel::TestCase) {
+        // bias towards empty and full words so that runs often span words
+        let word = hegel::one_of!(
+            generators::sampled_from(vec![0, u64::MAX]),
+            generators::integers::<u64>()
+        );
+        let words = tc.draw(generators::vecs(word).max_size(16));
+        let set_bits = BitSlice::<u64, Lsb0>::from_slice(&words).iter_ones();
+        assert_eq!(count_bitmap_runs(&words), count_runs_sorted(set_bits));
     }
 }
