@@ -1088,7 +1088,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "splinter-rs"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "assert_matches",
  "bitvec",
