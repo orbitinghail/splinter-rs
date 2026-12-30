@@ -42,7 +42,7 @@ impl<L: Level> BitmapPartition<L> {
 
     #[inline]
     pub fn count_runs(&self) -> usize {
-        count_bitmap_runs(&self.bitmap)
+        count_bitmap_runs(self.bitmap.as_raw_slice())
     }
 
     #[inline]

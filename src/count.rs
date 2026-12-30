@@ -1,4 +1,3 @@
-use bitvec::{boxed::BitBox, order::BitOrder, slice::BitSlice, store::BitStore};
 use num::{PrimInt, traits::ConstOne};
 
 /// Counts the number of unique values present in `iter`. Requires that the
@@ -52,21 +51,29 @@ where
     count
 }
 
-/// Counts the number of runs present in `bitmap`.
-pub fn count_bitmap_runs<T, O>(bitmap: &BitSlice<T, O>) -> usize
-where
-    T: BitStore,
-    O: BitOrder,
-{
-    // this implements ((bitmap<<1) & !bitmap) + bitmap[0]
-    let shifted = &bitmap[1..];
-    let transitions = !BitBox::from_bitslice(bitmap) & shifted;
-    transitions.count_ones() + (bitmap[0] as usize)
+/// Counts the number of runs of consecutive set bits in `words`, where the least
+/// significant bit of `words[0]` is the first bit.
+pub fn count_bitmap_runs(words: &[u64]) -> usize {
+    let mut runs = 0;
+    let mut last_bit = 0;
+    for &word in words {
+        // a run starts at every set bit whose preceding bit is unset
+        let preceding_bits = (word << 1) | last_bit;
+        runs += (word & !preceding_bits).count_ones() as usize;
+        last_bit = word >> 63;
+    }
+    runs
 }
 
 #[cfg(test)]
 mod tests {
-    use bitvec::{order::Msb0, view::BitView};
+    use bitvec::{
+        order::{Lsb0, Msb0},
+        slice::BitSlice,
+        vec::BitVec,
+        view::BitView,
+    };
+    use hegel::generators;
     use itertools::enumerate;
 
     use super::*;
@@ -141,11 +148,48 @@ mod tests {
         for (i, (bits, expected)) in enumerate(cases) {
             let bitmap: &BitSlice<u16, Msb0> = bits.view_bits::<Msb0>();
             println!("testing case {i}: {bitmap:b}");
+            let mut words: BitVec<u64, Lsb0> = bitmap.iter().by_vals().collect();
+            words.set_uninitialized(false);
             assert_eq!(
-                count_bitmap_runs(bitmap),
+                count_bitmap_runs(words.as_raw_slice()),
                 expected,
                 "case {i} failed: {bitmap:b}"
             );
         }
+    }
+
+    #[test]
+    fn test_count_bitmap_runs_word_boundaries() {
+        let cases: &[(&[u64], usize)] = &[
+            (&[], 0),
+            (&[0], 0),
+            (&[1], 1),
+            (&[1 << 63], 1),
+            (&[0b1101_1011], 3),
+            (&[u64::MAX], 1),
+            (&[0xAAAA_AAAA_AAAA_AAAA], 32),
+            (&[0x5555_5555_5555_5555], 32),
+            // runs touching a word boundary
+            (&[1 << 63, 1], 1),
+            (&[1 << 63, 0b10], 2),
+            (&[1 << 62, 1], 2),
+            (&[1 << 63, 0, 1], 2),
+            (&[u64::MAX, u64::MAX, u64::MAX], 1),
+        ];
+        for (words, expected) in cases {
+            assert_eq!(count_bitmap_runs(words), *expected, "words: {words:x?}");
+        }
+    }
+
+    #[hegel::test]
+    fn test_count_bitmap_runs_matches_sorted(tc: hegel::TestCase) {
+        // bias towards empty and full words so that runs often span words
+        let word = hegel::one_of!(
+            generators::sampled_from(vec![0, u64::MAX]),
+            generators::integers::<u64>()
+        );
+        let words = tc.draw(generators::vecs(word).max_size(16));
+        let set_bits = BitSlice::<u64, Lsb0>::from_slice(&words).iter_ones();
+        assert_eq!(count_bitmap_runs(&words), count_runs_sorted(set_bits));
     }
 }
